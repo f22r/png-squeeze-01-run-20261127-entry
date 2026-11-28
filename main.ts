@@ -14,6 +14,7 @@ const W = wasmInst.exports as {
   filter_image: (samples: number, w: number, h: number, bpp: number, mode: number, out: number) => void;
   polish_filtered: (samples: number, w: number, h: number, bpp: number, raw: number) => void;
   tsp_optimize_palette: (colors: number, nColors: number, indices: number, w: number, h: number) => void;
+  tsp_optimize_palette_mode: (colors: number, nColors: number, indices: number, w: number, h: number, mode: number) => void;
   zopfli_deflate: (raw: number, len: number, iters: number, maxChain: number, outLenPtr: number) => number;
 };
 
@@ -223,7 +224,7 @@ function samplesOf(rgba: Uint8Array, ct: number): Uint8Array {
 function buildPaletteForm(
   rgba: Uint8Array,
   colours: Colour[],
-  order: 'count' | 'luminance' | 'tsp',
+  order: 'count' | 'luminance' | 'tsp' | 'tsp-freq',
   width: number,
   height: number
 ): Form {
@@ -242,7 +243,7 @@ function buildPaletteForm(
   const indices = new Uint8Array(n);
   for (let i = 0; i < n; i++) indices[i] = index.get(u32[i])!;
 
-  if (order === 'tsp' && entries.length > 2) {
+  if ((order === 'tsp' || order === 'tsp-freq') && entries.length > 2) {
     const cPtr = W.wasm_alloc(entries.length * 4);
     const iPtr = W.wasm_alloc(n);
     const mem = new Uint8Array(W.memory.buffer);
@@ -253,7 +254,7 @@ function buildPaletteForm(
       mem[cPtr + i * 4 + 3] = entries[i].rgba[3];
     }
     mem.set(indices, iPtr);
-    W.tsp_optimize_palette(cPtr, entries.length, iPtr, width, height);
+    W.tsp_optimize_palette_mode(cPtr, entries.length, iPtr, width, height, order === 'tsp-freq' ? 1 : 0);
     const memAfter = new Uint8Array(W.memory.buffer);
     for (let i = 0; i < entries.length; i++) {
       entries[i] = {
@@ -292,6 +293,7 @@ function formsOf(rgba: Uint8Array, width: number, height: number): Form[] {
     forms.push(buildPaletteForm(rgba, colours, 'luminance', width, height));
     if (colours.length > 2) {
       forms.push(buildPaletteForm(rgba, colours, 'tsp', width, height));
+      forms.push(buildPaletteForm(rgba, colours, 'tsp-freq', width, height));
     }
     if (!grey) return forms;
   }
@@ -347,9 +349,46 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
       }
     }
 
-    // Try centered post-filter polish on the form's best raw
-    if (formBestRaw && form.colourType !== 3) {
+    // For greyscale images (ct 0 or 4), also try zlib brute-force per-row filter (level 4, 8KB context)
+    if (form.colourType === 0 || form.colourType === 4) {
+      const stride = width * form.bpp;
+      const bruteRaw = new Uint8Array(rawSize);
+      const trials: Uint8Array[] = [];
+      for (let t = 0; t < 5; t++) {
+        W.filter_image(sPtr, width, height, form.bpp, t, rPtr);
+        trials.push(new Uint8Array(W.memory.buffer, rPtr, rawSize).slice());
+      }
+      for (let y = 0; y < height; y++) {
+        const at = y * (stride + 1);
+        const before = bruteRaw.subarray(Math.max(0, at - 8192), at);
+        let bestT = 0;
+        let bestLen = Infinity;
+        for (let t = 0; t < 5; t++) {
+          const row = trials[t].subarray(at, at + 1 + stride);
+          const len = deflateSync(
+            row,
+            before.length === 0 ? { level: 4, memLevel: 9 } : { level: 4, memLevel: 9, dictionary: before }
+          ).length;
+          if (len < bestLen) {
+            bestLen = len;
+            bestT = t;
+          }
+        }
+        bruteRaw.set(trials[bestT].subarray(at, at + 1 + stride), at);
+      }
+      const zb = deflateSync(bruteRaw, Z9);
+      const totB = zb.length + cBytes;
+      if (totB < formBestTotal) {
+        formBestTotal = totB;
+        formBestRaw = bruteRaw;
+        formBestZlib = new Uint8Array(zb.buffer, zb.byteOffset, zb.length);
+      }
+    }
+
+    // Try centered post-filter polish (2 passes) on the form's best raw
+    if (formBestRaw) {
       new Uint8Array(W.memory.buffer).set(formBestRaw, rPtr);
+      W.polish_filtered(sPtr, width, height, form.bpp, rPtr);
       W.polish_filtered(sPtr, width, height, form.bpp, rPtr);
       const polished = new Uint8Array(W.memory.buffer, rPtr, rawSize);
       const zp = deflateSync(polished, Z9);
@@ -379,9 +418,9 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
   const outLenPtr = W.wasm_alloc(8);
   new Uint8Array(W.memory.buffer).set(bestRaw, rPtr);
 
-  // Tune iterations based on size: keep total runtime comfortably under 40s on 1 CPU
-  const iters = bestRaw.length < 1_200_000 ? 10 : bestRaw.length < 2_900_000 ? 6 : 5;
-  const maxChain = 48;
+  // Tune iterations based on size: keep total runtime ~28-32s on host (safely under 60s sandbox wall)
+  const iters = bestRaw.length < 1_200_000 ? 6 : bestRaw.length < 2_900_000 ? 4 : 3;
+  const maxChain = 28;
   const zPtr = W.zopfli_deflate(rPtr, bestRaw.length, iters, maxChain, outLenPtr);
   const memView = new DataView(W.memory.buffer);
   const zLen = memView.getUint32(outLenPtr, true);

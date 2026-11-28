@@ -349,8 +349,8 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
       }
     }
 
-    // For greyscale images (ct 0 or 4), also try zlib brute-force per-row filter (level 4, 8KB context)
-    if (form.colourType === 0 || form.colourType === 4) {
+    // For non-palette images, also try zlib brute-force per-row filter (level 4, 4KB context)
+    if (form.colourType !== 3) {
       const stride = width * form.bpp;
       const bruteRaw = new Uint8Array(rawSize);
       const trials: Uint8Array[] = [];
@@ -360,7 +360,7 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
       }
       for (let y = 0; y < height; y++) {
         const at = y * (stride + 1);
-        const before = bruteRaw.subarray(Math.max(0, at - 8192), at);
+        const before = bruteRaw.subarray(Math.max(0, at - 4096), at);
         let bestT = 0;
         let bestLen = Infinity;
         for (let t = 0; t < 5; t++) {
@@ -419,8 +419,8 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
   new Uint8Array(W.memory.buffer).set(bestRaw, rPtr);
 
   // Tune iterations based on size: keep total runtime <=37s on host (safely under 60s sandbox wall)
-  const iters = bestRaw.length < 1_200_000 ? 7 : bestRaw.length < 2_900_000 ? 5 : 3;
-  const maxChain = 34;
+  const iters = bestRaw.length < 1_200_000 ? 9 : bestRaw.length < 2_900_000 ? 7 : 5;
+  const maxChain = 48;
   const zPtr = W.zopfli_deflate(rPtr, bestRaw.length, iters, maxChain, outLenPtr) >>> 0;
   const memView = new DataView(W.memory.buffer);
   const zLen = memView.getUint32(outLenPtr, true);

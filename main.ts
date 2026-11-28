@@ -418,7 +418,7 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
   const outLenPtr = W.wasm_alloc(8);
   new Uint8Array(W.memory.buffer).set(bestRaw, rPtr);
 
-  // Tune iterations based on size: keep total runtime <=37s on host (safely under 60s sandbox wall)
+  // Tune iterations based on size: keep total runtime <=37.5s on host (safely under 60s sandbox wall)
   const iters = bestRaw.length < 1_200_000 ? 9 : bestRaw.length < 2_900_000 ? 7 : 5;
   const maxChain = 48;
   const zPtr = W.zopfli_deflate(rPtr, bestRaw.length, iters, maxChain, outLenPtr) >>> 0;

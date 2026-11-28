@@ -349,9 +349,10 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
       }
     }
 
-    // For non-palette images, also try zlib brute-force per-row filter (level 4, 4KB context)
+    // For non-palette images, also try zlib brute-force per-row filter (level 3, >= 3 rows context)
     if (form.colourType !== 3) {
       const stride = width * form.bpp;
+      const ctxBytes = Math.min(16384, Math.max(8192, (stride + 1) * 3));
       const bruteRaw = new Uint8Array(rawSize);
       const trials: Uint8Array[] = [];
       for (let t = 0; t < 5; t++) {
@@ -360,14 +361,14 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
       }
       for (let y = 0; y < height; y++) {
         const at = y * (stride + 1);
-        const before = bruteRaw.subarray(Math.max(0, at - 4096), at);
+        const before = bruteRaw.subarray(Math.max(0, at - ctxBytes), at);
         let bestT = 0;
         let bestLen = Infinity;
         for (let t = 0; t < 5; t++) {
           const row = trials[t].subarray(at, at + 1 + stride);
           const len = deflateSync(
             row,
-            before.length === 0 ? { level: 4, memLevel: 9 } : { level: 4, memLevel: 9, dictionary: before }
+            before.length === 0 ? { level: 3, memLevel: 9 } : { level: 3, memLevel: 9, dictionary: before }
           ).length;
           if (len < bestLen) {
             bestLen = len;
@@ -419,8 +420,8 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
   new Uint8Array(W.memory.buffer).set(bestRaw, rPtr);
 
   // Tune iterations based on size: keep total runtime <=37.5s on host (safely under 60s sandbox wall)
-  const iters = bestRaw.length < 1_200_000 ? 9 : bestRaw.length < 2_900_000 ? 7 : 5;
-  const maxChain = 68;
+  const iters = bestRaw.length < 1_200_000 ? 8 : bestRaw.length < 2_900_000 ? 6 : 4;
+  const maxChain = 64;
   const zPtr = W.zopfli_deflate(rPtr, bestRaw.length, iters, maxChain, outLenPtr) >>> 0;
   const memView = new DataView(W.memory.buffer);
   const zLen = memView.getUint32(outLenPtr, true);

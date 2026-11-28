@@ -420,7 +420,7 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
 
   // Tune iterations based on size: keep total runtime <=37.5s on host (safely under 60s sandbox wall)
   const iters = bestRaw.length < 1_200_000 ? 9 : bestRaw.length < 2_900_000 ? 7 : 5;
-  const maxChain = 48;
+  const maxChain = 68;
   const zPtr = W.zopfli_deflate(rPtr, bestRaw.length, iters, maxChain, outLenPtr) >>> 0;
   const memView = new DataView(W.memory.buffer);
   const zLen = memView.getUint32(outLenPtr, true);

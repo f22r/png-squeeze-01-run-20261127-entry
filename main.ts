@@ -331,7 +331,7 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
     const rPtr = W.wasm_alloc(rawSize);
     new Uint8Array(W.memory.buffer).set(form.samples, sPtr);
 
-    const modes = form.colourType === 3 ? [0, 1, 2, 5, 7, 8] : [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    const modes = form.name === 'pal-count' ? [0] : form.colourType === 3 ? [0, 1, 2, 5, 8] : [0, 1, 2, 4, 5, 8, 9];
     let formBestRaw: Uint8Array | null = null;
     let formBestZlib: Uint8Array | null = null;
     let formBestTotal = Infinity;
@@ -386,7 +386,7 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
     }
 
     // Try centered post-filter polish (2 passes) on the form's best raw
-    if (formBestRaw) {
+    if (formBestRaw && form.colourType !== 3) {
       new Uint8Array(W.memory.buffer).set(formBestRaw, rPtr);
       W.polish_filtered(sPtr, width, height, form.bpp, rPtr);
       W.polish_filtered(sPtr, width, height, form.bpp, rPtr);
@@ -418,10 +418,10 @@ function compressImage(rgba: Uint8Array, width: number, height: number): Uint8Ar
   const outLenPtr = W.wasm_alloc(8);
   new Uint8Array(W.memory.buffer).set(bestRaw, rPtr);
 
-  // Tune iterations based on size: keep total runtime ~28-32s on host (safely under 60s sandbox wall)
-  const iters = bestRaw.length < 1_200_000 ? 6 : bestRaw.length < 2_900_000 ? 4 : 3;
-  const maxChain = 28;
-  const zPtr = W.zopfli_deflate(rPtr, bestRaw.length, iters, maxChain, outLenPtr);
+  // Tune iterations based on size: keep total runtime <=37s on host (safely under 60s sandbox wall)
+  const iters = bestRaw.length < 1_200_000 ? 7 : bestRaw.length < 2_900_000 ? 5 : 3;
+  const maxChain = 34;
+  const zPtr = W.zopfli_deflate(rPtr, bestRaw.length, iters, maxChain, outLenPtr) >>> 0;
   const memView = new DataView(W.memory.buffer);
   const zLen = memView.getUint32(outLenPtr, true);
   const zopfliOut = new Uint8Array(W.memory.buffer, zPtr, zLen).slice();
